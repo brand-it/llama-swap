@@ -99,6 +99,11 @@ func (s *stubRouter) Unload(timeout time.Duration, models ...string) {
 	}
 }
 func (s *stubRouter) SetStartGate(func(string) error) {}
+func (s *stubRouter) SetPeerProvider(status func() map[string]string, refresh func() bool, unload func(fqn string) error, fqnSet map[string]bool) {}
+func (s *stubRouter) EvictForPeer(fqn string) {}
+func (s *stubRouter) PeerStatus() map[string]string { return nil }
+func (s *stubRouter) RefreshPeerStatus() bool { return false }
+func (s *stubRouter) RemoteUnload(model string) error { return nil }
 func (s *stubRouter) ProcessLogger(modelID string) (*logmon.Monitor, bool) {
 	if s.loggers != nil {
 		if lg, ok := s.loggers[modelID]; ok {
