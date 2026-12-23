@@ -50,6 +50,24 @@ type PeerRouter interface {
 	// It reports false without fetching when the peer has no model
 	// discovery, and returns ErrPeerNotFound for an unknown peer.
 	RefreshCatalog(ctx context.Context, peerID string) (bool, error)
+
+	// PeerStatus returns the last known running-state of every configured
+	// peer model, keyed by FQN (e.g. "box2/qwen-image-2.1"). A missing key
+	// means the probe has not yet observed that model; callers treat absence
+	// as "stopped". The map is a copy, safe to retain.
+	PeerStatus() map[string]string
+
+	// RefreshPeerStatus probes each peer box's /running endpoint and updates
+	// the cached state for every configured peer model. It returns true when
+	// at least one model's state changed since the last probe. A peer that is
+	// unreachable keeps its last known state rather than being reported as
+	// stopped, so a transient network blip does not flicker the panel.
+	RefreshPeerStatus() bool
+
+	// RemoteUnload asks the remote box that serves model to stop it, hitting
+	// the peer's /api/models/unload endpoint. Unloading a model that is not
+	// loaded is a no-op upstream.
+	RemoteUnload(model string) error
 }
 
 // LocalRouter is a Router backed by local processes whose state can be

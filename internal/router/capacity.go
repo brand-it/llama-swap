@@ -261,3 +261,8 @@ func (s *capacitySwapper) OnSwapStart(target string, running []string, inFlight 
 		s.logger.Infof("capacity: model=%s evict=%v pools=%v search_nodes=%d search_limited=%t", target, evict, s.capacity.Pools, s.searchNodes, s.searchLimited)
 	}
 }
+
+// EvictForPeer is a no-op for the capacity router: it does not model
+// peer-model conflicts, so a request for a peer model never evicts a local
+// model.
+func (c *Capacity) EvictForPeer(fqn string) {}
