@@ -48,7 +48,8 @@ if ! $skip_test; then
 fi
 
 echo "building..."
-go build -o "$BINARY" .
+make ui
+go build -tags embed_ui -o "$BINARY" .
 
 # Keep one previous binary for rollback.
 cp -f "$BINARY" "$BAK"
