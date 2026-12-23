@@ -177,7 +177,7 @@ func NewPeer(cfg config.Config, logger *logmon.Monitor) (*Peer, error) {
 			swaputil.SendResponse(w, r, http.StatusBadGateway, errMsg)
 		}
 
-		p := &peerMember{
+		pp := &peerMember{
 			peerID:          peerID,
 			reverseProxy:    reverseProxy,
 			transport:       peerTransport,
