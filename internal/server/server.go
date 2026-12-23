@@ -760,6 +760,12 @@ func (s *Server) startPeerStatusProbe() {
 		return
 	}
 	go func() {
+		// Probe once immediately so the status cache is populated before the
+		// first request arrives; a 10s ticker delay left the cache empty and
+		// the matrix solver saw zero peer models running.
+		if changed := s.peer.RefreshPeerStatus(); changed {
+			event.Emit(swaputil.ModelCapabilitiesChangedEvent{})
+		}
 		ticker := time.NewTicker(10 * time.Second)
 		defer ticker.Stop()
 		for {
