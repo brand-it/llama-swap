@@ -34,7 +34,7 @@ if [ "${1:-}" = "--rollback" ]; then
   fi
   echo "rolling back to $BAK"
   mv -f "$BAK" "$BINARY"
-  systemctl restart "$SERVICE"
+  sudo systemctl restart "$SERVICE"
   echo "rolled back and restarted $SERVICE"
   exit 0
 fi
@@ -53,7 +53,7 @@ go build -o "$BINARY" .
 # Keep one previous binary for rollback.
 cp -f "$BINARY" "$BAK"
 
-systemctl restart "$SERVICE"
+sudo systemctl restart "$SERVICE"
 
 echo "deployed $branch ($hash) and restarted $SERVICE"
 echo "verify: systemctl status $SERVICE --no-pager -l | head"
