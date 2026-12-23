@@ -123,9 +123,12 @@ func (s *Server) handleAPIActiveProfile(w http.ResponseWriter, r *http.Request) 
 }
 
 // modelStatus returns every configured model joined with its current process
-// state (defaulting to "stopped"), followed by peer models.
+// state (defaulting to "stopped"), followed by peer models. Peer model
+// states come from the peer router's status cache, which is refreshed by
+// startPeerStatusProbe on a background loop.
 func (s *Server) modelStatus() []apiModel {
 	running := s.local.RunningStatus()
+	peerStatus := s.peer.PeerStatus()
 
 	ids := make([]string, 0, len(s.cfg.Models))
 	for id := range s.cfg.Models {
@@ -186,13 +189,17 @@ func (s *Server) modelStatus() []apiModel {
 
 	for peerID := range s.cfg.Peers {
 		for _, modelID := range s.cfg.PeerModelIDs(peerID) {
-			m := apiModel{Id: config.PeerModelFQN(peerID, modelID), PeerID: peerID}
+			fqn := config.PeerModelFQN(peerID, modelID)
+			m := apiModel{Id: fqn, PeerID: peerID, State: "stopped"}
 			if record, ok := s.cfg.PeerModelRecord(peerID, modelID); ok {
 				m.Name, _ = record["name"].(string)
 				m.Description, _ = record["description"].(string)
 				if n, ok := record["context_length"].(float64); ok {
 					m.ContextLength = int(n)
 				}
+			}
+			if state, ok := peerStatus[fqn]; ok {
+				m.State = state
 			}
 			models = append(models, m)
 		}
@@ -208,10 +215,36 @@ func (s *Server) handleAPIUnloadAll(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(map[string]string{"msg": "ok"})
 }
 
-// handleAPIUnloadModel stops a single named local process.
+// handleAPIUnloadModel stops a single named process. It accepts local model
+// ids and peer model FQNs (e.g. "box2/qwen-image-2.1"): local models are
+// stopped directly, peer models are unloaded on the remote box via the peer
+// router's /api/models/unload endpoint. This is what the dashboard's stop
+// button calls for peer models.
 func (s *Server) handleAPIUnloadModel(w http.ResponseWriter, r *http.Request) {
-	realName, ok := s.localModelFromPath(w, r)
-	if !ok {
+	name := strings.TrimPrefix(r.PathValue("model"), "/")
+	if name == "" {
+		swaputil.SendResponse(w, r, http.StatusNotFound, "model not found")
+		return
+	}
+
+	// Peer models are addressed by FQN (peerID/modelID) or by unqualified
+	// name when exactly one peer provides the model. ResolvePeerModel covers
+	// both; the FQN is rebuilt from its parts because peer and model IDs may
+	// each contain slashes.
+	if peerID, modelID, ok := s.cfg.ResolvePeerModel(name); ok {
+		fqn := config.PeerModelFQN(peerID, modelID)
+		if err := s.peer.RemoteUnload(fqn); err != nil {
+			swaputil.SendResponse(w, r, http.StatusBadGateway, err.Error())
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte("OK"))
+		return
+	}
+
+	realName, found := s.cfg.RealModelName(name)
+	if !found {
+		swaputil.SendResponse(w, r, http.StatusNotFound, "model not found")
 		return
 	}
 	s.local.Unload(0, realName)

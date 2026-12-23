@@ -37,7 +37,7 @@ func TestValidateMatrix_Basic(t *testing.T) {
 		},
 	}
 
-	err := ValidateMatrix(&matrix, models)
+	err := ValidateMatrix(&matrix, models, nil)
 	require.NoError(t, err)
 
 	result := matrix.Program().Solve("gemma", []string{"voxtral"}, matrix.ResolvedEvictCosts(), nil)
@@ -69,7 +69,7 @@ func TestValidateMatrix_WithRef(t *testing.T) {
 		},
 	}
 
-	err := ValidateMatrix(&matrix, models)
+	err := ValidateMatrix(&matrix, models, nil)
 	require.NoError(t, err)
 
 	result := matrix.Program().Solve("reranker", []string{"gemma", "voxtral"}, nil, nil)
@@ -86,7 +86,7 @@ func TestValidateMatrix_DirectAndMixedModelNames(t *testing.T) {
 			Sets: OrderedSets{{Name: "combo", DSL: "gemma & voxtral"}},
 		}
 
-		err := ValidateMatrix(&matrix, models)
+		err := ValidateMatrix(&matrix, models, nil)
 		require.NoError(t, err)
 		result := matrix.Program().Solve("gemma", []string{"voxtral"}, nil, nil)
 		assert.Equal(t, []string{"gemma", "voxtral"}, result.TargetSet)
@@ -101,7 +101,7 @@ func TestValidateMatrix_DirectAndMixedModelNames(t *testing.T) {
 			},
 		}
 
-		err := ValidateMatrix(&matrix, models)
+		err := ValidateMatrix(&matrix, models, nil)
 		require.NoError(t, err)
 		result := matrix.Program().Solve("qwen", []string{"voxtral"}, nil, nil)
 		assert.Equal(t, "combo", result.SetName)
@@ -114,7 +114,7 @@ func TestValidateMatrix_DirectAndMixedModelNames(t *testing.T) {
 			Sets: OrderedSets{{Name: "combo", DSL: "g & gemma"}},
 		}
 
-		err := ValidateMatrix(&matrix, models)
+		err := ValidateMatrix(&matrix, models, nil)
 		require.NoError(t, err)
 		result := matrix.Program().Solve("gemma", nil, nil, nil)
 		assert.Equal(t, []string{"gemma"}, result.TargetSet)
@@ -126,7 +126,7 @@ func TestValidateMatrix_DirectAndMixedModelNames(t *testing.T) {
 			Sets: OrderedSets{{Name: "combo", DSL: "qwen"}},
 		}
 
-		err := ValidateMatrix(&matrix, models)
+		err := ValidateMatrix(&matrix, models, nil)
 		require.NoError(t, err)
 		result := matrix.Program().Solve("gemma", nil, nil, nil)
 		assert.Equal(t, []string{"gemma"}, result.TargetSet)
@@ -147,7 +147,7 @@ func TestValidateMatrix_VarKeyValidation(t *testing.T) {
 				Var:  map[string]string{key: "gemma"},
 				Sets: OrderedSets{{Name: "s", DSL: key}},
 			}
-			err := ValidateMatrix(&matrix, models)
+			err := ValidateMatrix(&matrix, models, nil)
 			require.NoError(t, err)
 		})
 	}
@@ -168,7 +168,7 @@ func TestValidateMatrix_VarKeyValidation(t *testing.T) {
 				Var:  map[string]string{tt.alias: "gemma"},
 				Sets: OrderedSets{{Name: "s", DSL: tt.alias}},
 			}
-			err := ValidateMatrix(&matrix, models)
+			err := ValidateMatrix(&matrix, models, nil)
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tt.errMsg)
 		})
@@ -183,7 +183,7 @@ func TestValidateMatrix_AliasReferencesUnknownModel(t *testing.T) {
 		Sets: OrderedSets{{Name: "s", DSL: "x"}},
 	}
 
-	err := ValidateMatrix(&matrix, models)
+	err := ValidateMatrix(&matrix, models, nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "unknown model")
 }
@@ -197,7 +197,7 @@ func TestValidateMatrix_EvictCostInvalid(t *testing.T) {
 			EvictCosts: map[string]int{"g": 0},
 			Sets:       OrderedSets{{Name: "s", DSL: "g"}},
 		}
-		err := ValidateMatrix(&matrix, models)
+		err := ValidateMatrix(&matrix, models, nil)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "positive integer")
 	})
@@ -208,7 +208,7 @@ func TestValidateMatrix_EvictCostInvalid(t *testing.T) {
 			EvictCosts: map[string]int{"g": -1},
 			Sets:       OrderedSets{{Name: "s", DSL: "g"}},
 		}
-		err := ValidateMatrix(&matrix, models)
+		err := ValidateMatrix(&matrix, models, nil)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "positive integer")
 	})
@@ -219,7 +219,7 @@ func TestValidateMatrix_EvictCostInvalid(t *testing.T) {
 			EvictCosts: map[string]int{"unknown": 5},
 			Sets:       OrderedSets{{Name: "s", DSL: "g"}},
 		}
-		err := ValidateMatrix(&matrix, models)
+		err := ValidateMatrix(&matrix, models, nil)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "unknown var or model")
 	})
@@ -229,7 +229,7 @@ func TestValidateMatrix_EvictCostInvalid(t *testing.T) {
 			EvictCosts: map[string]int{"gemma": 5},
 			Sets:       OrderedSets{{Name: "s", DSL: "gemma"}},
 		}
-		err := ValidateMatrix(&matrix, models)
+		err := ValidateMatrix(&matrix, models, nil)
 		require.NoError(t, err)
 	})
 }
@@ -245,7 +245,7 @@ func TestValidateMatrix_CycleDetection(t *testing.T) {
 		},
 	}
 
-	err := ValidateMatrix(&matrix, models)
+	err := ValidateMatrix(&matrix, models, nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "circular reference")
 }
@@ -260,14 +260,14 @@ func TestValidateMatrix_UndefinedRefTarget(t *testing.T) {
 		},
 	}
 
-	err := ValidateMatrix(&matrix, models)
+	err := ValidateMatrix(&matrix, models, nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "references undefined set")
 }
 
 func TestValidateMatrix_NoSets(t *testing.T) {
 	matrix := MatrixConfig{}
-	err := ValidateMatrix(&matrix, makeModels("gemma"))
+	err := ValidateMatrix(&matrix, makeModels("gemma"), nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "at least one set")
 }
@@ -282,7 +282,7 @@ func TestValidateMatrix_UnknownMapIDInDSL(t *testing.T) {
 		},
 	}
 
-	err := ValidateMatrix(&matrix, models)
+	err := ValidateMatrix(&matrix, models, nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "unknown var or model")
 }

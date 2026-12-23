@@ -257,7 +257,8 @@ func LoadConfigFromReader(r io.Reader) (Config, error) {
 	}
 
 	if config.Matrix != nil {
-		if err := ValidateMatrix(config.Matrix, config.Models); err != nil {
+		pairPeerFQNs := PeerModelFQNSet(config.Peers)
+		if err := ValidateMatrix(config.Matrix, config.Models, pairPeerFQNs); err != nil {
 			return Config{}, fmt.Errorf("matrix: %w", err)
 		}
 	} else if rtr.Use != "capacity" {

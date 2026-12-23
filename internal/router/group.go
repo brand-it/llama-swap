@@ -56,6 +56,10 @@ func NewGroup(conf config.Config, logs *logmon.Group) (*Group, error) {
 	return g, nil
 }
 
+// EvictForPeer is a no-op for the group router: it does not model peer-model
+// conflicts, so a request for a peer model never evicts a local model.
+func (g *Group) EvictForPeer(fqn string) {}
+
 // groupSwapper decides evictions from static group configuration.
 //
 // Same-group siblings are stopped when the group has swap=true. Cross-group

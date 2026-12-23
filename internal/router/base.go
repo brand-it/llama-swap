@@ -75,6 +75,15 @@ type baseRouter struct {
 	// events are intentionally NOT signalled here so test event counts
 	// remain stable.
 	testProcessed chan struct{}
+
+	// peerMu guards peerStatus, peerRefresh, and peerUnload, which are injected
+	// after construction (the peer router is a sibling of the matrix, built in
+	// the server, so the provider is wired in post-construction).
+	peerMu      sync.RWMutex
+	peerStatus  func() map[string]string
+	peerRefresh func() bool
+	peerUnload  func(fqn string) error
+	peerFQNSet  map[string]bool
 }
 
 func newBaseRouter(
@@ -110,6 +119,77 @@ func newBaseRouter(
 	}
 	b.schedule = sched
 	return b, nil
+}
+
+// SetPeerProvider wires the peer router's status and unload into this router
+// so peer models participate in the matrix as first-class citizens:
+//   - peerStatus() is folded into RunningModels() so the matrix solver sees a
+//     running peer model in the "running" set and can evict it.
+//   - peerUnload(fqn) is called by StopProcesses() when the matrix evicts a
+//     peer model, unloading it on the remote box.
+//
+// It is called post-construction from the server, after both the matrix and
+// the peer router exist. A no-op router (no peers) passes nil and nothing
+// changes.
+func (b *baseRouter) SetPeerProvider(status func() map[string]string, refresh func() bool, unload func(fqn string) error, fqnSet map[string]bool) {
+	b.peerMu.Lock()
+	defer b.peerMu.Unlock()
+	b.peerStatus = status
+	b.peerRefresh = refresh
+	b.peerUnload = unload
+	b.peerFQNSet = fqnSet
+}
+
+// isPeerModel reports whether id is a peer model FQN the peer provider owns.
+// It is false (and the id is treated as a local model) when no provider is set.
+func (b *baseRouter) isPeerModel(id string) bool {
+	b.peerMu.RLock()
+	defer b.peerMu.RUnlock()
+	return b.peerFQNSet != nil && b.peerFQNSet[id]
+}
+
+// peerStatusSnapshot returns the peer box's current model-state map (FQN ->
+// state), or nil when no provider is set. The returned map is a copy from the
+// peer router; callers may retain it.
+func (b *baseRouter) peerStatusSnapshot() map[string]string {
+	b.peerMu.RLock()
+	statusFn := b.peerStatus
+	refresh := b.peerRefresh
+	b.peerMu.RUnlock()
+	if statusFn == nil {
+		return nil
+	}
+	states := statusFn()
+	if len(states) == 0 && refresh != nil {
+		refresh()
+		states = statusFn()
+	}
+	return states
+}
+
+// peerRunningFQNs returns the peer model FQNs the peer box reports as not
+// stopped. Empty when no provider is set or no peer model is running.
+func (b *baseRouter) peerRunningFQNs() []string {
+	states := b.peerStatusSnapshot()
+	if states == nil {
+		return nil
+	}
+	var out []string
+	for fqn, state := range states {
+		if state == "stopped" || state == "" {
+			continue
+		}
+		out = append(out, fqn)
+	}
+	return out
+}
+
+// peerUnloader returns the remote-unload function, or nil when no provider is
+// set. Callers must hold no lock; it is safe to call concurrently.
+func (b *baseRouter) peerUnloader() func(string) error {
+	b.peerMu.RLock()
+	defer b.peerMu.RUnlock()
+	return b.peerUnload
 }
 
 func (b *baseRouter) notifyProcessed() {
@@ -244,6 +324,20 @@ func (b *baseRouter) StopProcesses(timeout time.Duration, ids []string) {
 	for _, id := range ids {
 		p, ok := b.processes[id]
 		if !ok {
+			// Not a local process. If it is a peer model the matrix evicted,
+			// unload it on the remote box via the peer provider, so peer
+			// models are stopped exactly like local ones.
+			if b.isPeerModel(id) {
+				if unloader := b.peerUnloader(); unloader != nil {
+					wg.Add(1)
+					go func(id string) {
+						defer wg.Done()
+						if err := unloader(id); err != nil {
+							b.logger.Warnf("%s: remote-unloading peer %s failed: %v", b.name, id, err)
+						}
+					}(id)
+				}
+			}
 			continue
 		}
 		wg.Add(1)
@@ -295,13 +389,32 @@ func (b *baseRouter) doSwap(ctx context.Context, modelID string, generation uint
 
 	var wg sync.WaitGroup
 	for _, mID := range toStop {
+		// A peer FQN the matrix evicted is not a local process; unload it on
+		// the remote box via the peer provider so peer models are stopped
+		// exactly like local ones (same path as StopProcesses).
+		if _, ok := b.processes[mID]; !ok && b.isPeerModel(mID) {
+			if unloader := b.peerUnloader(); unloader != nil {
+				wg.Add(1)
+				go func(id string) {
+					defer wg.Done()
+					if err := unloader(id); err != nil {
+						b.logger.Warnf("%s: remote-unloading peer %s failed: %v", b.name, id, err)
+					}
+				}(mID)
+			}
+			continue
+		}
+		p, ok := b.processes[mID]
+		if !ok {
+			continue
+		}
 		wg.Add(1)
 		go func(p process.Process, id string) {
 			defer wg.Done()
 			if err := p.Stop(timeout); err != nil {
 				b.logger.Warnf("%s: stopping %s failed: %v", b.name, id, err)
 			}
-		}(b.processes[mID], mID)
+		}(p, mID)
 	}
 	wg.Wait()
 	if ctx.Err() != nil {
@@ -425,6 +538,17 @@ func (b *baseRouter) RunningModels() map[string]process.ProcessState {
 	running := make(map[string]process.ProcessState)
 	for id, st := range b.RunningStatus() {
 		running[id] = st.State
+	}
+	// Union in peer models the peer box reports as running, so the matrix
+	// solver sees them in the "running" set and can evict them (via
+	// StopProcesses -> peerUnloader) exactly like a local model.
+	if states := b.peerStatusSnapshot(); states != nil {
+		for fqn, state := range states {
+			if state == "stopped" || state == "" {
+				continue
+			}
+			running[fqn] = process.ProcessState(state)
+		}
 	}
 	return running
 }

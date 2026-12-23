@@ -308,6 +308,15 @@ func New(cfg config.Config, logs *logmon.Group, perfCtl *perf.Controller, st sto
 		return nil, fmt.Errorf("creating peer router: %w", err)
 	}
 
+	// Wire the peer router's status + unload into the local router so peer
+	// models participate in the matrix as first-class citizens: a running peer
+	// model appears in the local router's RunningModels set, and evicting it
+	// (because it is exclusive with the requested local model) unloads it on
+	// the remote box.
+	if peer != nil {
+		local.SetPeerProvider(peer.PeerStatus, peer.RefreshPeerStatus, peer.RemoteUnload, config.PeerModelFQNSet(cfg.Peers))
+	}
+
 	if st == nil {
 		return nil, fmt.Errorf("store is required")
 	}
@@ -362,6 +371,7 @@ func New(cfg config.Config, logs *logmon.Group, perfCtl *perf.Controller, st sto
 	s.tools = tools
 
 	s.routes()
+	s.startPeerStatusProbe()
 	return s, nil
 }
 
@@ -442,6 +452,11 @@ func (s *Server) routeVia(w http.ResponseWriter, r *http.Request, modelID string
 		s.logs.ProxyLogs.Debugf("dispatch: using local process for model: %s", modelID)
 		serveLocal(w, r)
 	case peer:
+		// A peer model request must still drive the local router's matrix
+		// eviction: e.g. a peer image model unloads a 2-node cluster that
+		// shares the peer box's GPU. EvictForPeer stops the conflicting local
+		// models; the peer router then serves the request.
+		s.local.EvictForPeer(granted)
 		s.logs.ProxyLogs.Debugf("dispatch: using peer for model: %s", granted)
 		s.peer.ServeHTTP(w, r)
 	default:
@@ -733,6 +748,31 @@ func tailcatModelAllowed(models []string, id string) bool {
 		}
 	}
 	return false
+}
+
+// startPeerStatusProbe runs a background loop that probes each peer box's
+// /running endpoint and updates the peer router's cached state. The probe
+// interval is 10s; it stops when shutdownCtx is cancelled. A probe failure
+// keeps the last known state rather than reporting the model stopped, so a
+// transient network blip does not flicker the dashboard.
+func (s *Server) startPeerStatusProbe() {
+	if len(s.cfg.Peers) == 0 {
+		return
+	}
+	go func() {
+		ticker := time.NewTicker(10 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-s.shutdownCtx.Done():
+				return
+			case <-ticker.C:
+				if changed := s.peer.RefreshPeerStatus(); changed {
+					event.Emit(swaputil.ModelCapabilitiesChangedEvent{})
+				}
+			}
+		}
+	}()
 }
 
 // CloseStreams cancels long-lived response streams (Server-Sent Events) so a

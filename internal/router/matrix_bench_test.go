@@ -39,7 +39,7 @@ var benchmarkEvict []string
 func BenchmarkMatrixSwapPath(b *testing.B) {
 	const setCount = 8
 	matrix, models := benchmarkMultiSetMatrix(setCount, 10)
-	if err := config.ValidateMatrix(matrix, models); err != nil {
+	if err := config.ValidateMatrix(matrix, models, nil); err != nil {
 		b.Fatal(err)
 	}
 	swapper := &matrixSwapper{
@@ -117,7 +117,7 @@ func benchmarkCompiledMatrix(b *testing.B, dimensions, choices int) *matrixSolve
 			DSL:  "target & " + strings.Join(groups, " & "),
 		}},
 	}
-	if err := config.ValidateMatrix(matrix, models); err != nil {
+	if err := config.ValidateMatrix(matrix, models, nil); err != nil {
 		b.Fatal(err)
 	}
 	return newMatrixSolver(matrix.Program(), nil)

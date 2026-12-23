@@ -13,7 +13,7 @@ func TestValidateMatrix_OrphansVarInteraction(t *testing.T) {
 		Var:  map[string]string{"alias": "a"},
 		Sets: OrderedSets{{Name: "main", DSL: "alias & +auto:orphans"}},
 	}
-	require.NoError(t, ValidateMatrix(&matrix, models))
+	require.NoError(t, ValidateMatrix(&matrix, models, nil))
 	orphans, mode := matrix.Program().SynthesizedOrphans()
 	require.Equal(t, "synthesized", mode)
 	require.Equal(t, []string{"b"}, orphans)
@@ -22,7 +22,7 @@ func TestValidateMatrix_OrphansVarInteraction(t *testing.T) {
 func TestValidateMatrix_OrphansTokenizerHostileModel(t *testing.T) {
 	models := makeModels("a", "qwen3:32b")
 	matrix := MatrixConfig{Sets: OrderedSets{{Name: "main", DSL: "a & +auto:orphans"}}}
-	require.NoError(t, ValidateMatrix(&matrix, models))
+	require.NoError(t, ValidateMatrix(&matrix, models, nil))
 	result := matrix.Program().Solve("qwen3:32b", nil, nil, nil)
 	require.Equal(t, "main", result.SetName)
 	require.Equal(t, []string{"a", "qwen3:32b"}, result.TargetSet)
@@ -34,7 +34,7 @@ func TestValidateMatrix_OrphansEvictCosts(t *testing.T) {
 		EvictCosts: map[string]int{"b": 7},
 		Sets:       OrderedSets{{Name: "main", DSL: "a & +auto:orphans"}},
 	}
-	require.NoError(t, ValidateMatrix(&matrix, models))
+	require.NoError(t, ValidateMatrix(&matrix, models, nil))
 	costs := matrix.ResolvedEvictCosts()
 	require.Equal(t, 7, costs["b"])
 	require.NotContains(t, costs, "c")
@@ -50,7 +50,7 @@ func TestValidateMatrix_OrphansYAML(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			var matrix MatrixConfig
 			require.NoError(t, yaml.Unmarshal([]byte(tt.input), &matrix))
-			require.NoError(t, ValidateMatrix(&matrix, makeModels("a", "b")))
+			require.NoError(t, ValidateMatrix(&matrix, makeModels("a", "b"), nil))
 			_, mode := matrix.Program().SynthesizedOrphans()
 			require.Equal(t, tt.mode, mode)
 			require.Equal(t, tt.set, matrix.Program().Solve("b", nil, nil, nil).SetName)
@@ -64,7 +64,7 @@ func TestValidateMatrix_OrphansShadowing(t *testing.T) {
 		{Name: "auto:orphans", DSL: "a"},
 		{Name: "scratch", DSL: "+auto:orphans"},
 	}}
-	require.NoError(t, ValidateMatrix(&matrix, models))
+	require.NoError(t, ValidateMatrix(&matrix, models, nil))
 	_, mode := matrix.Program().SynthesizedOrphans()
 	require.Equal(t, "user-defined", mode)
 	require.Equal(t, "auto:orphans", matrix.Program().Solve("a", nil, nil, nil).SetName)

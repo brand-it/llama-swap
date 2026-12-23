@@ -21,7 +21,7 @@ func BenchmarkMatrix_Validate(b *testing.B) {
 				matrix := &MatrixConfig{
 					Sets: OrderedSets{{Name: "benchmark", DSL: dsl}},
 				}
-				if err := ValidateMatrix(matrix, models); err != nil {
+				if err := ValidateMatrix(matrix, models, nil); err != nil {
 					b.Fatal(err)
 				}
 				benchmarkMatrixConfig = matrix

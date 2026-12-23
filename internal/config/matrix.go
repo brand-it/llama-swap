@@ -56,7 +56,13 @@ func (os *OrderedSets) UnmarshalYAML(value *yaml.Node) error {
 }
 
 // ValidateMatrix validates and compiles a matrix configuration.
-func ValidateMatrix(matrix *MatrixConfig, models map[string]ModelConfig) error {
+//
+// models are the local (router-owned) models and peerModels are the fully
+// qualified names of models owned by peer boxes. Both are acceptable targets
+// for vars, evict_costs, and set expressions: a peer model is a first-class
+// matrix citizen so the standard eviction rules apply to it exactly as to a
+// local model. When a peer model is evicted the router unloads it remotely.
+func ValidateMatrix(matrix *MatrixConfig, models map[string]ModelConfig, peerModels map[string]bool) error {
 	if len(matrix.Sets) == 0 {
 		return fmt.Errorf("matrix must define at least one set")
 	}
@@ -67,7 +73,7 @@ func ValidateMatrix(matrix *MatrixConfig, models map[string]ModelConfig) error {
 			if !varKeyPattern.MatchString(id) {
 				return fmt.Errorf("var key %q must contain only alphanumeric, '-' or '.' characters and be 1-32 characters long", id)
 			}
-			if _, exists := models[modelName]; !exists {
+			if !matrixModelExists(modelName, models, peerModels) {
 				return fmt.Errorf("var key %q references unknown model %q", id, modelName)
 			}
 		}
@@ -79,7 +85,7 @@ func ValidateMatrix(matrix *MatrixConfig, models map[string]ModelConfig) error {
 			if cost <= 0 {
 				return fmt.Errorf("evict_cost for %q must be a positive integer, got %d", key, cost)
 			}
-			if _, ok := resolveMatrixModel(key, matrix.Var, models); !ok {
+			if _, ok := resolveMatrixModel(key, matrix.Var, models, peerModels); !ok {
 				return fmt.Errorf("evict_costs: unknown var or model %q", key)
 			}
 		}
@@ -93,12 +99,15 @@ func ValidateMatrix(matrix *MatrixConfig, models map[string]ModelConfig) error {
 		})
 	}
 
-	modelIDs := make([]string, 0, len(models))
+	modelIDs := make([]string, 0, len(models)+len(peerModels))
 	for modelID := range models {
 		modelIDs = append(modelIDs, modelID)
 	}
+	for fqn := range peerModels {
+		modelIDs = append(modelIDs, fqn)
+	}
 	program, err := matrixdsl.Compile(definitions, func(ident string) (string, bool) {
-		return resolveMatrixModel(ident, matrix.Var, models)
+		return resolveMatrixModel(ident, matrix.Var, models, peerModels)
 	}, modelIDs)
 	if err != nil {
 		return err
@@ -107,14 +116,38 @@ func ValidateMatrix(matrix *MatrixConfig, models map[string]ModelConfig) error {
 	return nil
 }
 
-func resolveMatrixModel(ident string, vars map[string]string, models map[string]ModelConfig) (string, bool) {
+func resolveMatrixModel(ident string, vars map[string]string, models map[string]ModelConfig, peerModels map[string]bool) (string, bool) {
 	if modelName, ok := vars[ident]; ok {
 		return modelName, true
 	}
 	if _, ok := models[ident]; ok {
 		return ident, true
 	}
+	if peerModels[ident] {
+		return ident, true
+	}
 	return "", false
+}
+
+// matrixModelExists reports whether name is a local model or a peer model FQN.
+func matrixModelExists(name string, models map[string]ModelConfig, peerModels map[string]bool) bool {
+	if _, ok := models[name]; ok {
+		return true
+	}
+	return peerModels[name]
+}
+
+// PeerModelFQNSet builds the set of fully qualified peer model names from the
+// peer dictionary. It is the "known models" set the matrix uses to accept peer
+// models as vars / evict_costs / set members.
+func PeerModelFQNSet(peers PeerDictionaryConfig) map[string]bool {
+	set := make(map[string]bool)
+	for id, peer := range peers {
+		for _, model := range peer.Models {
+			set[PeerModelFQN(id, model)] = true
+		}
+	}
+	return set
 }
 
 // ResolvedEvictCosts returns a map of real model name -> evict cost,

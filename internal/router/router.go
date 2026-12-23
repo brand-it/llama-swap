@@ -79,6 +79,22 @@ type LocalRouter interface {
 	// model is not known to this router.
 	ProcessLogger(modelID string) (*logmon.Monitor, bool)
 
+	// SetPeerProvider wires the peer router's status, refresh, and unload
+	// callbacks into this router so peer models participate in the matrix as
+	// first-class citizens: their running state is folded into RunningModels,
+	// an empty status cache triggers a synchronous probe (so eviction decisions
+	// never run on a stale/empty 5-second-poll cache), and evicting one unloads
+	// it on the remote box. Pass nil for a no-op (no peers).
+	SetPeerProvider(status func() map[string]string, refresh func() bool, unload func(fqn string) error, fqnSet map[string]bool)
+
+	// EvictForPeer runs this router's eviction logic for a peer model FQN,
+	// stopping the local models it conflicts with. A peer model is served by
+	// the peer router, but requesting it must still drive the local router's
+	// matrix eviction (e.g. a peer image model unloads a 2-node cluster that
+	// shares the peer box's GPU). The peer model itself is never stopped here.
+	// Implementations that do not model peer conflicts (group router) are no-ops.
+	EvictForPeer(fqn string)
+
 	// Evictions reports, for each target, the models that would be stopped
 	// to start it, their total evict_cost, and the target's state, using the
 	// scheduler's live view including swaps it has committed to. Targets this

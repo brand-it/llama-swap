@@ -14,6 +14,7 @@ import (
 
 type Matrix struct {
 	*baseRouter
+	swapper *matrixSwapper
 }
 
 func NewMatrix(conf config.Config, logs *logmon.Group) (*Matrix, error) {
@@ -22,7 +23,8 @@ func NewMatrix(conf config.Config, logs *logmon.Group) (*Matrix, error) {
 		return nil, fmt.Errorf("matrix router requires a matrix configuration")
 	}
 	if mtx.Program() == nil {
-		if err := config.ValidateMatrix(mtx, conf.Models); err != nil {
+		pairPeerFQNs := config.PeerModelFQNSet(conf.Peers)
+		if err := config.ValidateMatrix(mtx, conf.Models, pairPeerFQNs); err != nil {
 			return nil, fmt.Errorf("compiling matrix configuration: %w", err)
 		}
 	}
@@ -60,9 +62,37 @@ func NewMatrix(conf config.Config, logs *logmon.Group) (*Matrix, error) {
 		processes[mid] = p
 	}
 
-	r := &Matrix{baseRouter: base}
+	r := &Matrix{baseRouter: base, swapper: swapper}
 	go base.run()
 	return r, nil
+}
+
+// EvictForPeer runs the matrix solver for a peer model FQN and stops the
+// local models the solver says to evict. The peer model itself is served by
+// the peer router, so it is never stopped here — only conflicting LOCAL
+// models are. This lets a request for a peer model drive the local matrix's
+// eviction exactly like a request for a local model would: e.g. requesting a
+// peer image model unloads a 2-node cluster that shares the peer box's GPU.
+func (r *Matrix) EvictForPeer(fqn string) {
+	running := make([]string, 0, len(r.RunningModels()))
+	for id, st := range r.RunningModels() {
+		if st == process.StateStopped || st == process.StateShutdown {
+			continue
+		}
+		running = append(running, id)
+	}
+	evac := r.swapper.EvictionFor(fqn, running, nil)
+	local := make([]string, 0, len(evac))
+	for _, id := range evac {
+		if _, ok := r.processes[id]; ok {
+			local = append(local, id)
+		}
+	}
+	if len(local) == 0 {
+		return
+	}
+	r.logger.Infof("matrix: peer=%s evict local=%v", fqn, local)
+	r.StopProcesses(r.healthCheckTimeout(), local)
 }
 
 // matrixSwapper decides evictions by asking the matrix solver against the

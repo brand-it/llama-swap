@@ -2,11 +2,13 @@ package router
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"net/http/httputil"
+	"net/url"
 	"runtime"
 	"sort"
 	"strings"
@@ -29,6 +31,7 @@ type peerMember struct {
 	transport    *http.Transport
 	tailcat      *tailcat.Client
 	apiKey       string
+	proxyURL     *url.URL
 	// passthroughAuth forwards the client's credentials to the peer
 	// instead of stripping them.
 	passthroughAuth bool
@@ -61,6 +64,11 @@ type Peer struct {
 	shutdownFn   context.CancelFunc
 	shuttingDown atomic.Bool
 	inflight     sync.WaitGroup
+
+	// statusCache holds the last known running-state of every peer model
+	// (FQN -> state), refreshed by RefreshPeerStatus. Guarded by statusMu.
+	statusMu    sync.Mutex
+	statusCache map[string]string
 }
 
 func NewPeer(cfg config.Config, logger *logmon.Monitor) (*Peer, error) {
@@ -169,12 +177,13 @@ func NewPeer(cfg config.Config, logger *logmon.Monitor) (*Peer, error) {
 			swaputil.SendResponse(w, r, http.StatusBadGateway, errMsg)
 		}
 
-		pp := &peerMember{
+		p := &peerMember{
 			peerID:          peerID,
 			reverseProxy:    reverseProxy,
 			transport:       peerTransport,
 			tailcat:         tailcatClient,
 			apiKey:          peer.ApiKey,
+			proxyURL:        peer.ProxyURL,
 			passthroughAuth: peer.EnablePassthroughAuth,
 			upstream:        hint.ForURL(peer.ProxyURL),
 		}
@@ -196,6 +205,7 @@ func NewPeer(cfg config.Config, logger *logmon.Monitor) (*Peer, error) {
 		shutdownFn:  shutdownFn,
 
 		minManualRefresh: peerCatalogMinManualRefresh,
+		statusCache:      make(map[string]string),
 	}
 	return r, nil
 }
@@ -203,6 +213,138 @@ func NewPeer(cfg config.Config, logger *logmon.Monitor) (*Peer, error) {
 func (r *Peer) Handles(model string) bool {
 	_, _, ok := r.route(model)
 	return ok
+}
+
+// RemoteUnload asks the remote box that serves model to stop it, restoring
+// local-box authority over what runs on each box. The request hits the peer's
+// /api/models/unload endpoint (the bare model id, as configured on the remote
+// box). Unloading a model that is not loaded is a no-op upstream.
+func (r *Peer) RemoteUnload(model string) error {
+	member, modelID, ok := r.route(model)
+	if !ok {
+		return fmt.Errorf("not a peer model: %s", model)
+	}
+
+	ctx, cancel := context.WithTimeout(r.shutdownCtx, 30*time.Second)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, member.proxyURL.String()+"/api/models/unload/"+modelID, nil)
+	if err != nil {
+		return err
+	}
+	if member.apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+member.apiKey)
+	}
+
+	resp, err := member.transport.RoundTrip(req)
+	if err != nil {
+		return fmt.Errorf("remote unload %s: %w", model, err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode >= 300 {
+		return fmt.Errorf("remote unload %s: status %s", model, resp.Status)
+	}
+	return nil
+}
+
+// PeerStatus returns the last known running-state of every configured peer
+// model, keyed by FQN (e.g. "box2/qwen-image-2.1"). A missing key means the
+// probe has not yet observed that model; callers should treat absence as
+// "stopped". The map is a copy, safe to retain.
+func (r *Peer) PeerStatus() map[string]string {
+	r.statusMu.Lock()
+	defer r.statusMu.Unlock()
+	out := make(map[string]string, len(r.statusCache))
+	for k, v := range r.statusCache {
+		out[k] = v
+	}
+	return out
+}
+
+// RefreshPeerStatus probes each peer box's /running endpoint and updates the
+// cached state for every configured peer model. It returns true when at least
+// one model's state changed since the last probe, so the caller can decide
+// whether to re-broadcast. A peer that is unreachable keeps its last known
+// state rather than being reported as stopped, so a transient network blip
+// does not flicker the panel.
+func (r *Peer) RefreshPeerStatus() bool {
+	fresh := make(map[string]string, len(r.byID))
+
+	for _, m := range r.members {
+		running, err := r.fetchPeerRunning(m)
+		if err != nil {
+			r.logger.Debugf("peer %s: status probe: %v", m.peerID, err)
+			continue
+		}
+		for modelID, state := range running {
+			fresh[config.PeerModelFQN(m.peerID, modelID)] = state
+		}
+	}
+
+	r.statusMu.Lock()
+	if r.statusCache == nil {
+		r.statusCache = make(map[string]string)
+	}
+	defer r.statusMu.Unlock()
+	changed := len(r.statusCache) != len(fresh)
+	for k, v := range fresh {
+		if r.statusCache[k] != v {
+			changed = true
+		}
+		r.statusCache[k] = v
+	}
+	for k := range r.statusCache {
+		if _, ok := fresh[k]; !ok {
+			changed = true
+			delete(r.statusCache, k)
+		}
+	}
+	return changed
+}
+
+// fetchPeerRunning GETs a single peer box's /running endpoint and returns the
+// model->state map of models currently loaded on that box.
+func (r *Peer) fetchPeerRunning(m *peerMember) (map[string]string, error) {
+	ctx, cancel := context.WithTimeout(r.shutdownCtx, 5*time.Second)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, m.proxyURL.String()+"/running", nil)
+	if err != nil {
+		return nil, err
+	}
+	if m.apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+m.apiKey)
+	}
+
+	resp, err := m.transport.RoundTrip(req)
+	if err != nil {
+		return nil, fmt.Errorf("peer %s /running: %w", m.peerID, err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("peer %s /running: status %s", m.peerID, resp.Status)
+	}
+
+	var payload struct {
+		Running []struct {
+			Model string `json:"model"`
+			State string `json:"state"`
+		} `json:"running"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		return nil, fmt.Errorf("peer %s /running: decode: %w", m.peerID, err)
+	}
+
+	out := make(map[string]string, len(payload.Running))
+	for _, entry := range payload.Running {
+		if entry.State == "" {
+			entry.State = "ready"
+		}
+		out[entry.Model] = entry.State
+	}
+	return out, nil
 }
 
 // route resolves a model name to the peer member serving it and the peer's

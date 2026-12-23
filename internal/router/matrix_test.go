@@ -25,7 +25,7 @@ func newTestMatrix(t *testing.T, conf config.Config, sets config.OrderedSets, ev
 		EvictCosts: evictCosts,
 		Sets:       sets,
 	}
-	if err := config.ValidateMatrix(matrix, models); err != nil {
+	if err := config.ValidateMatrix(matrix, models, nil); err != nil {
 		t.Fatalf("ValidateMatrix: %v", err)
 	}
 
@@ -327,7 +327,7 @@ func newTestMatrixSolver(t *testing.T, sets config.OrderedSets, evictCosts map[s
 		EvictCosts: evictCosts,
 		Sets:       sets,
 	}
-	if err := config.ValidateMatrix(matrix, models); err != nil {
+	if err := config.ValidateMatrix(matrix, models, nil); err != nil {
 		t.Fatalf("ValidateMatrix: %v", err)
 	}
 	return newMatrixSolver(matrix.Program(), matrix.ResolvedEvictCosts())
